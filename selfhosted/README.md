@@ -227,18 +227,17 @@ Run it from the repository root:
 sudo bash selfhosted/scripts/deploy.sh
 ```
 
-After the build, the script asks for the reference and UTC creation time of a
-recent successful PBS VM backup or other verified application-consistent
-recovery point. Check the Proxmox task log for successful freeze/thaw handling,
+The script does not prompt for backup details or inspect PBS. Before running
+it, verify a recent successful PBS VM backup or other application-consistent
+recovery point, check the Proxmox task log for successful freeze/thaw handling,
 confirm the required VM disks were included, check PBS verification status,
 and compare the point's age with the school's approved recovery-point
-objective. The script displays the age and requires the exact phrase
-`PBS-VERIFIED <reference> <UTC-time>`; a yes/no answer is not accepted. It
-cannot inspect or modify Proxmox jobs. Run deployments outside a PBS backup
-window and confirm no backup is in progress or will overlap the migration.
-Declining the checkpoint runs no migrations and does not pause services.
+objective. Run deployments outside a PBS backup window and confirm no backup
+is in progress or will overlap the migration. The optional
+`selfhosted/pbs/confirm-checkpoint.sh` helper can still validate and record
+backup information separately.
 
-After confirmation, the script stops the retention timer, waits up to six
+After the build, the script stops the retention timer, waits up to six
 minutes for an active retention job, writes a root-owned deployment marker,
 and stops the app. It does not pause or start PBS jobs. If stopping retention
 or the app fails, no migration runs; on later failures the marker remains for
@@ -398,8 +397,8 @@ checkout; the current deployed release continues to run.
 
 Commit the desired version, update the checkout on the VM through the school's
 approved source-control process, confirm it is clean, and run the same
-`deploy.sh`. Review the migration files in that release and complete the
-backup checkpoint when prompted. Old release directories are retained for
+`deploy.sh`. Review the migration files in that release and verify the backup
+checkpoint before running deployment. Old release directories are retained for
 manual review; do not point `current` at an older release after a schema change
 without checking compatibility. Database migrations may not be reversible.
 
@@ -424,7 +423,7 @@ Common checks:
 - **A deployment marker exists:** the previous deploy failed after pausing
   services or attempting migration. Do not delete it or restart units until an
   administrator has reviewed the DB migration table, current release, logs,
-  and confirmed PBS recovery point.
+  and available PBS recovery point.
 - **Sign-up fails on a password check:** allow outbound HTTPS to
   `api.pwnedpasswords.com`, or intentionally set `PASSWORD_BREACH_CHECK=off`
   after considering that password screening will be disabled.

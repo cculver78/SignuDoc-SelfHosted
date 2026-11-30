@@ -136,11 +136,12 @@ Before requesting deployment approval:
    `selfhosted/README.md` and `selfhosted/pbs/README.md`.
 
 Only after explicit operator approval, run the repository deployment script
-from the clean committed checkout. It requests confirmation of a verified
-recovery point, pauses retention, drains an active retention job, stops the
-application, applies migrations, switches the release, starts the service,
-and performs its local health check. Do not bypass its checkpoint prompt or
-manually change the active release symlink as a shortcut.
+from the clean committed checkout. The script does not request or validate
+backup details, so confirm the verified recovery point and maintenance window
+before starting it. It pauses retention, drains an active retention job, stops
+the application, applies migrations, switches the release, starts the service,
+and performs its local health check. Do not manually change the active release
+symlink as a shortcut.
 
 After deployment, check the systemd service and journal, local health endpoint,
 administrator sign-in, SMTP status and test email, a disposable signing flow,

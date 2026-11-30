@@ -99,12 +99,7 @@ chown -R root:signudoc "$build_dir"
 mv "$build_dir" "$release_dir"
 build_dir=
 
-if [[ ! -t 0 ]]; then
-  fail 'an interactive terminal is required for the PBS recovery-point checkpoint.'
-fi
-if ! "$repo_root/selfhosted/pbs/confirm-checkpoint.sh"; then
-  fail 'PBS recovery point was not confirmed; no database migration was run and services were not changed.'
-fi
+printf 'Proceeding without an interactive PBS checkpoint; verify a recent recovery point and avoid overlapping backups before deployment.\n'
 
 app_was_active=0
 timer_was_active=0
@@ -127,7 +122,7 @@ if ! install -o root -g root -m 0600 /dev/null "$INCOMPLETE_MARKER"; then
   restore_previous_timer
   fail 'could not create the deployment marker; no database migration was run.'
 fi
-printf 'pre-migration PBS recovery point confirmed\n' >"$INCOMPLETE_MARKER"
+printf 'deployment paused retention before migration\n' >"$INCOMPLETE_MARKER"
 
 for ((attempt = 0; attempt < 360; attempt += 1)); do
   if ! systemctl is-active --quiet signudoc-retention.service; then

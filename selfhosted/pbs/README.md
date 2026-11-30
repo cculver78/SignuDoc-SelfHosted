@@ -194,13 +194,14 @@ run deployment while a Proxmox VM backup is in progress or could overlap the
 migration window. Deployment does not use an API credential, inspect or
 change PBS jobs, trigger a backup, or infer success from a local dump.
 
-`selfhosted/scripts/deploy.sh` builds first, then asks the operator to enter a
-recovery-point reference and UTC timestamp. It calculates and displays the
-age but leaves the approved RPO decision to the operator. It requires the
-exact response `PBS-VERIFIED <reference> <UTC-time>` before it pauses
-retention, stops the application, and runs migrations. It does not claim
-migration rollback support. If the checkpoint is declined or invalid, no
-service is stopped and no migration runs.
+`selfhosted/scripts/deploy.sh` does not inspect or prompt for a recovery point.
+Before running it, verify a recent successful recovery point and ensure no PBS
+backup overlaps the deployment window. The standalone
+`selfhosted/pbs/confirm-checkpoint.sh` helper remains available when an operator
+wants to record and validate a recovery-point reference and UTC timestamp; it
+is not part of the deploy flow. The deploy script pauses retention, stops the
+application, and runs migrations without recording backup details. It does not
+claim migration rollback support.
 
 ## Full VM restore drill
 
