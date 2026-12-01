@@ -19,6 +19,9 @@ release says when it does.
   local document storage, SMTP, and operator-gated upgrades.
 - Added IPv4-only SMTP email delivery with TLS, optional authentication,
   sender overrides, and admin test-send support; Resend remains supported.
+- Updated the dependency lockfile to fix npm audit findings in `cross-spawn`
+  and `minimatch`; `npm audit` reports no known vulnerabilities.
+
 ## [0.9.5] - 2026-11-30
 
 Seven fixes from a QA report by @coygeek: a declined envelope's signer

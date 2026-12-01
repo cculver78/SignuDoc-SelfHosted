@@ -9,10 +9,14 @@ For development, or to try it on your own machine first.
 ### 1. Install dependencies
 
 ```bash
-npm install
+npm ci
 ```
 
 SignuDoc targets Node.js 24 and is built on Next.js 16.
+
+When updating dependencies, use `npm audit` to review advisories and
+`npm audit fix` to apply available compatible updates. Review the
+`package-lock.json` diff and run `npm audit` again before committing the lockfile.
 
 ### 2. Create your environment file
 
