@@ -12,6 +12,10 @@ import { StatusPanel } from "@/components/shared/status-panel";
 import { StepIndicator } from "@/components/shared/step-indicator";
 import type { DraftSignerStepData } from "@/lib/envelopes";
 import {
+  describeEmailProblem,
+  describeNameProblem,
+} from "@/lib/recipient-validation";
+import {
   duplicateCopyRecipientEmailMessage,
   duplicateSignerEmailMessage,
   type ReplaceSignersResponse,
@@ -27,7 +31,6 @@ import {
 import { getSignerPalette } from "./signer-palette";
 
 const envelopeSteps = ["Upload", "Signers", "Place fields", "Review"];
-const validEmailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const genericSubmitError = "Something went wrong. Please try again.";
 
 type SignersShellProps = {
@@ -218,15 +221,15 @@ function buildCopyRecipientErrors(
     const errors: SignerErrors = {};
     const normalizedEmail = recipient.email.trim().toLowerCase();
 
-    if (recipient.name.trim().length === 0) {
-      errors.name = "Name is required";
+    const nameProblem = describeNameProblem(recipient.name);
+    const emailProblem = describeEmailProblem(recipient.email);
+
+    if (nameProblem) {
+      errors.name = nameProblem;
     }
 
-    if (
-      normalizedEmail.length === 0 ||
-      !validEmailPattern.test(normalizedEmail)
-    ) {
-      errors.email = "Enter a valid email address";
+    if (emailProblem) {
+      errors.email = emailProblem;
     } else if (taken.has(normalizedEmail)) {
       errors.email = duplicateCopyRecipientEmailMessage;
     }
@@ -255,18 +258,17 @@ function buildSignerErrors(signers: readonly ShellSigner[]) {
 
   for (const signer of signers) {
     const signerErrors: SignerErrors = {};
-    const normalizedName = signer.name.trim();
     const normalizedEmail = signer.email.trim().toLowerCase();
 
-    if (normalizedName.length === 0) {
-      signerErrors.name = "Name is required";
+    const nameProblem = describeNameProblem(signer.name);
+    const emailProblem = describeEmailProblem(signer.email);
+
+    if (nameProblem) {
+      signerErrors.name = nameProblem;
     }
 
-    if (
-      normalizedEmail.length === 0 ||
-      !validEmailPattern.test(normalizedEmail)
-    ) {
-      signerErrors.email = "Enter a valid email address";
+    if (emailProblem) {
+      signerErrors.email = emailProblem;
     } else if (emailCounts[normalizedEmail] > 1) {
       signerErrors.email = duplicateSignerEmailMessage;
     }

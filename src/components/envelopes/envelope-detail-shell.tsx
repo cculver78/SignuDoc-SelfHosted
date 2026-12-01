@@ -25,10 +25,19 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { describeFilesToKeep, keepPronoun } from "@/lib/files-to-keep";
 import type {
   EnvelopeDetailData,
   EnvelopeDetailTimelineItem,
 } from "@/lib/envelopes";
+import {
+  canEditAutomaticReminders,
+  describeAutomaticReminders,
+  describeCopyRecipientDelivery,
+  describeDeadlineDialogNote,
+  describeEnvelopeDeadline,
+} from "@/lib/envelope-detail-copy";
+import type { EnvelopeDelivery } from "@/lib/schemas/envelope";
 import { formatReminderInterval } from "@/lib/services/reminders";
 import {
   DEFAULT_ENVELOPE_DEADLINE_DAYS,
@@ -245,16 +254,23 @@ export function EnvelopeDetailShell({
       : null;
   const deadlineText = !deadline
     ? null
-    : isExpired
-      ? `Expired ${deadline.expiresAtLabel}. Nobody can sign until you set a new deadline.`
-      : deadline.expiresAtLabel
-        ? `Expires ${deadline.expiresAtLabel}.`
-        : "No deadline. Each signing link lasts seven days.";
-  const reminderIntervalDays = record.reminderIntervalDays ?? null;
-  const remindersText =
-    reminderIntervalDays === null
-      ? "Automatic reminders are off."
-      : `Automatic reminders: ${formatReminderInterval(reminderIntervalDays).toLowerCase()}.`;
+    : describeEnvelopeDeadline({
+        delivery: record.delivery,
+        expired: isExpired,
+        expiresAtLabel: deadline.expiresAtLabel,
+      });
+  const isEmbedded = record.delivery === "embedded";
+  const reminderIntervalDays = isEmbedded
+    ? null
+    : (record.reminderIntervalDays ?? null);
+  const canChangeReminders = canEditAutomaticReminders({
+    delivery: record.delivery,
+    isOwnEnvelope,
+  });
+  const remindersText = describeAutomaticReminders({
+    delivery: record.delivery,
+    reminderIntervalDays,
+  });
   // The document as it was sent, before anyone signed: while it is out for
   // signature, and once it was declined or voided. A completed envelope
   // has its signed PDF instead.
@@ -773,7 +789,7 @@ export function EnvelopeDetailShell({
             <p className="text-(--secondary)">
               {canDeleteFinished
                 ? `${scheduledDeletion.requestedByEmail} asked for it. Any administrator can cancel until then.`
-                : `An administrator (${scheduledDeletion.requestedByEmail}) asked for it. Download the signed PDF and the certificate before then if you need to keep them.`}
+                : `An administrator (${scheduledDeletion.requestedByEmail}) asked for it. Download ${describeFilesToKeep(record.status)} before then if you need to keep ${keepPronoun(record.status)}.`}
             </p>
             {scheduledDeletion.reason ? (
               <p className="text-(--secondary)">
@@ -822,7 +838,7 @@ export function EnvelopeDetailShell({
             <p className="text-sm leading-6 text-(--secondary)">
               {remindersText}
             </p>
-            {isOwnEnvelope ? (
+            {canChangeReminders ? (
               <button
                 className="btn-quiet shrink-0"
                 onClick={() => {
@@ -991,9 +1007,7 @@ export function EnvelopeDetailShell({
                 Receives a copy
               </h3>
               <p className="mt-1 text-sm leading-6 text-(--secondary)">
-                {activeRecord.status === "completed"
-                  ? "Sent the finished document and its certificate."
-                  : "Gets the finished document once everyone has signed."}
+                {describeCopyRecipientDelivery(activeRecord.status)}
               </p>
               <ul className="mt-3 space-y-2">
                 {record.copyRecipients.map((recipient) => (
@@ -1046,6 +1060,7 @@ export function EnvelopeDetailShell({
 
       {activeModal === "change-deadline" ? (
         <DeadlineDialog
+          delivery={record.delivery}
           errorMessage={actionError}
           expired={isExpired}
           onCancel={() => setActiveModal(null)}
@@ -1054,7 +1069,7 @@ export function EnvelopeDetailShell({
         />
       ) : null}
 
-      {activeModal === "change-reminders" ? (
+      {activeModal === "change-reminders" && canChangeReminders ? (
         <RemindersDialog
           errorMessage={actionError}
           initialIntervalDays={reminderIntervalDays}
@@ -1126,7 +1141,7 @@ export function EnvelopeDetailShell({
           confirmDisabled={record.part11 && deleteReason.trim().length === 0}
           confirmLabel="Schedule deletion"
           description={[
-            "The envelope, its signed PDF, its certificate and its audit trail will be deleted for good in 14 days. Download links already sent to signers will stop working then.",
+            `The envelope, ${record.status === "completed" ? "its signed PDF, its certificate" : "its certificate"} and its audit trail will be deleted for good in 14 days. Download links already sent to signers will stop working then.`,
             ...(isOwnEnvelope
               ? []
               : [
@@ -1280,6 +1295,7 @@ function CopyDraftDialog({
 }
 
 type DeadlineDialogProps = {
+  delivery?: EnvelopeDelivery;
   errorMessage?: string | null;
   expired: boolean;
   onCancel: () => void;
@@ -1288,6 +1304,7 @@ type DeadlineDialogProps = {
 };
 
 function DeadlineDialog({
+  delivery,
   errorMessage,
   expired,
   onCancel,
@@ -1313,12 +1330,7 @@ function DeadlineDialog({
             </DialogTitle>
             <DialogDescription asChild>
               <div className="space-y-2 text-sm leading-6 text-(--secondary)">
-                <p>
-                  The new deadline counts from now.{" "}
-                  {expired
-                    ? "The signing link that was already sent will work again."
-                    : "The signing link that was already sent keeps working until then."}
-                </p>
+                <p>{describeDeadlineDialogNote({ delivery, expired })}</p>
               </div>
             </DialogDescription>
           </DialogHeader>

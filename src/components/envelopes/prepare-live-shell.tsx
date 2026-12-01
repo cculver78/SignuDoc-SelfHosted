@@ -498,6 +498,7 @@ function PrepareLiveShellContent({
   const autosaveTimeoutRef = useRef<number | null>(null);
   // The saves already asked for; the next one waits for them.
   const saveChainRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingSavesRef = useRef(0);
   const paperGridRef = useRef<HTMLDivElement | null>(null);
   const documentPanGestureRef = useRef<DocumentPanGesture | null>(null);
   const currentFieldsRef = useRef(fields);
@@ -620,7 +621,13 @@ function PrepareLiveShellContent({
 
       const unsaved = currentFieldsRef.current;
 
-      if (serializeFieldRequest(unsaved) === lastSavedSignatureRef.current) {
+      // A save still on its way may hold an edit since undone, back to the
+      // saved list: then the list on screen is sent after it, so it lands
+      // last.
+      if (
+        serializeFieldRequest(unsaved) === lastSavedSignatureRef.current &&
+        pendingSavesRef.current === 0
+      ) {
         return;
       }
 
@@ -728,10 +735,14 @@ function PrepareLiveShellContent({
   ): Promise<PersistFieldsResult> {
     const run = saveChainRef.current.then(() => sendFields(nextFields));
 
+    pendingSavesRef.current += 1;
     saveChainRef.current = run.then(
       () => undefined,
       () => undefined,
     );
+    void saveChainRef.current.then(() => {
+      pendingSavesRef.current -= 1;
+    });
 
     return run;
   }
@@ -773,6 +784,15 @@ function PrepareLiveShellContent({
     if (
       serializeFieldRequest(currentFieldsRef.current) !== requestedSignature
     ) {
+      // The sender changed the fields while this save was on its way, maybe
+      // back to the last saved list, which autosave skips. Save what's on
+      // screen now so the server doesn't keep this in-between list.
+      lastSavedSignatureRef.current = requestedSignature;
+
+      if (!autosaveTimeoutRef.current) {
+        void persistFields(currentFieldsRef.current);
+      }
+
       return {
         ok: false,
         redirectPath: payload.data?.redirectPath ?? null,
@@ -800,6 +820,11 @@ function PrepareLiveShellContent({
     const nextSignature = serializeFieldRequest(fields);
 
     if (nextSignature === lastSavedSignatureRef.current) {
+      // An edit undone before its autosave ran leaves nothing to save.
+      if (pendingSavesRef.current === 0) {
+        setSaveState((state) => (state === "saving" ? "saved" : state));
+      }
+
       return;
     }
 
@@ -837,7 +862,18 @@ function PrepareLiveShellContent({
       const currentSignature = serializeFieldRequest(fields);
       let redirectPath = `/envelopes/${envelopeId}/review`;
 
-      if (currentSignature !== lastSavedSignatureRef.current) {
+      // Also when the fields match the saved list but a save is still on
+      // its way: it may carry an edit the sender has since undone, so the
+      // list on screen is saved after it, before leaving.
+      if (
+        currentSignature !== lastSavedSignatureRef.current ||
+        pendingSavesRef.current > 0
+      ) {
+        if (autosaveTimeoutRef.current) {
+          window.clearTimeout(autosaveTimeoutRef.current);
+          autosaveTimeoutRef.current = null;
+        }
+
         const saveResult = await persistFields(fields);
 
         if (!saveResult.ok) {
@@ -871,7 +907,8 @@ function PrepareLiveShellContent({
 
     if (
       serializeFieldRequest(currentFieldsRef.current) ===
-      lastSavedSignatureRef.current
+        lastSavedSignatureRef.current &&
+      pendingSavesRef.current === 0
     ) {
       return;
     }

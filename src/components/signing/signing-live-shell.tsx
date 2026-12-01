@@ -39,8 +39,12 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  SignatureModeTabs,
+  type SignatureModeTabsPrimitives,
+} from "@/components/signing/signature-mode-tabs";
 import { SigningStateScreen } from "@/components/signing/signing-state-screen";
 import {
   type SigningCurrentField,
@@ -48,6 +52,7 @@ import {
   type SigningVisibleField,
 } from "@/lib/schemas/signing";
 import { type SigningSubmission } from "@/lib/schemas/field";
+import { MAX_DECLINE_REASON_LENGTH } from "@/lib/schemas/signer";
 import {
   countAnswerableFields,
   isNumberEntry,
@@ -251,6 +256,12 @@ function hasInvalidNumber(
   return field.type === "number" && value.length > 0 && !isNumberEntry(value);
 }
 
+// Typed answers are checked against their box on the document while the
+// signer types, the same way signing checks them when they finish.
+function isTypedAnswerField(field: SigningCurrentField): boolean {
+  return field.type === "text" || field.type === "number";
+}
+
 function getSummaryLabel(field: SigningCurrentField) {
   switch (field.type) {
     case "signature":
@@ -330,7 +341,13 @@ function getCompletionValue(
   }
 
   if (field.type === "checkbox") {
-    return checkboxValues[field.id] ? "Checked" : "Optional";
+    // Only required checkboxes are listed, so an unticked one is still to
+    // do (issue #214).
+    return checkboxValues[field.id]
+      ? "Checked"
+      : field.required
+        ? "Tick the box"
+        : "Optional";
   }
 
   if (field.type === "radio") {
@@ -479,7 +496,7 @@ function describeProviderProblem(
     case "expired":
       return "Your earlier signing session ended before it finished. Nothing was signed, so you can try again.";
     case "name":
-      return `The certificate you signed with at ${providerName} is not in the name this document was sent to. Nothing was signed. If the name is wrong, ask the sender to send the document again under the name on your certificate.`;
+      return `The certificate you signed with at ${providerName} is not in the name this document was sent to. Nothing was signed. If your name was entered wrong, ask the sender to correct it to the name on your certificate. They can change it on this document, and you will get a new signing link.`;
     default:
       return `${providerName} could not complete your signature. Nothing was signed. Try again, or ask the sender for help.`;
   }
@@ -654,7 +671,8 @@ export function SigningLiveShell({
     hasInvalidNumber(field, textValues),
   ).length;
   const tooLongFields = record.currentSignerFields.filter(
-    (field) => field.type === "text" && tooLongAnswers[field.id] !== undefined,
+    (field) =>
+      isTypedAnswerField(field) && tooLongAnswers[field.id] !== undefined,
   );
   const canFinish =
     remainingFields === 0 &&
@@ -662,7 +680,7 @@ export function SigningLiveShell({
     tooLongFields.length === 0;
   const isInvalidEntry = (field: SigningCurrentField) =>
     hasInvalidNumber(field, textValues) ||
-    (field.type === "text" && tooLongAnswers[field.id] !== undefined);
+    (isTypedAnswerField(field) && tooLongAnswers[field.id] !== undefined);
   const requiredFieldCount = countAnswerableFields(
     record.currentSignerFields,
     (field) => field.required,
@@ -680,7 +698,7 @@ export function SigningLiveShell({
 
     const changed = record.currentSignerFields.filter(
       (field) =>
-        field.type === "text" &&
+        isTypedAnswerField(field) &&
         (textValues[field.id] ?? "").trim() !==
           (checkedAnswersRef.current[field.id] ?? ""),
     );
@@ -1293,9 +1311,10 @@ export function SigningLiveShell({
                     key={field.id}
                     role="alert"
                   >
-                    A text box on page {field.page} is full: shorten your answer
-                    to {tooLongAnswers[field.id]} characters or fewer so all of
-                    it fits on the document.
+                    A {field.type === "number" ? "number" : "text"} box on page{" "}
+                    {field.page} is full: shorten your answer to{" "}
+                    {tooLongAnswers[field.id]} characters or fewer so all of it
+                    fits on the document.
                   </p>
                 ))}
                 <div
@@ -1625,6 +1644,7 @@ export function SigningLiveShell({
               autoFocus
               className="min-h-28"
               id="signing-decline-reason"
+              maxLength={MAX_DECLINE_REASON_LENGTH}
               name="signing-decline-reason"
               onChange={(event) => setDeclineReason(event.target.value)}
               placeholder="I'd like to discuss some terms first..."
@@ -1862,7 +1882,7 @@ function CurrentSignerField({
         }`}
         data-signing-field="true"
         style={frame}
-        title={isInvalid ? NUMBER_ENTRY_MESSAGE : undefined}
+        title={tooLongMessage ?? (isInvalid ? NUMBER_ENTRY_MESSAGE : undefined)}
       >
         <input
           aria-invalid={isInvalid ? true : undefined}
@@ -2079,6 +2099,13 @@ function VisibleFieldStamp({ field }: { field: SigningVisibleField }) {
   );
 }
 
+const signatureModeTabsPrimitives: SignatureModeTabsPrimitives = {
+  Content: TabsContent,
+  List: TabsList,
+  Root: Tabs,
+  Trigger: TabsTrigger,
+};
+
 function SignatureModal({
   existingEntry,
   drawnSignatureVersion,
@@ -2147,87 +2174,72 @@ function SignatureModal({
       }
       onClose={onClose}
     >
-      <Tabs
-        className="gap-4"
-        onValueChange={(value) => onModeChange(value as "typed" | "drawn")}
-        value={signatureMode}
-      >
-        <TabsList className="segmented flex h-auto w-full p-1 group-data-horizontal/tabs:h-auto">
-          <TabsTrigger
-            className="segmented-item h-auto min-h-10 flex-1 data-active:bg-white data-active:text-(--fg) data-active:shadow-[0_1px_3px_rgba(28,29,43,0.12)] after:hidden"
-            value="typed"
-          >
-            Type
-          </TabsTrigger>
-          <TabsTrigger
-            className="segmented-item h-auto min-h-10 flex-1 data-active:bg-white data-active:text-(--fg) data-active:shadow-[0_1px_3px_rgba(28,29,43,0.12)] after:hidden"
-            value="drawn"
-          >
-            Draw
-          </TabsTrigger>
-        </TabsList>
-      </Tabs>
-
-      {signatureMode === "typed" ? (
-        <div className="space-y-4">
-          <label className="grid gap-1.5">
-            <span className="text-[0.8125rem] font-semibold text-(--secondary)">
-              {fieldType === "initials" ? "Type initials" : "Type signature"}
-            </span>
-            <input
-              autoFocus
-              className="field-input"
-              id={`signature-modal-${fieldType}`}
-              maxLength={fieldType === "initials" ? 4 : 80}
-              name={`signature-modal-${fieldType}`}
-              onChange={(event) =>
-                handleTypedSignatureValueChange(event.target.value)
-              }
-              placeholder={typedPlaceholder}
-              value={typedSignatureValue}
+      <SignatureModeTabs
+        drawnPanel={
+          <>
+            <SignatureDrawCanvas
+              emptyMessage={drawPreviewMessage}
+              // The canvas unmounts while the Type tab is shown, so it is seeded
+              // from the drawing that Apply would use, never a stale one.
+              initialDataUrl={drawnSignatureDataUrl}
+              key={drawnSignatureVersion}
+              onChange={setDrawnSignatureDataUrl}
             />
-          </label>
+            <div className="mt-2 flex justify-end">
+              <ShellButton
+                className="min-h-10 px-4 text-sm"
+                onClick={() => {
+                  setDrawnSignatureDataUrl(null);
+                  onClearDrawnSignature();
+                }}
+                variant="ghost"
+              >
+                Clear
+              </ShellButton>
+            </div>
+          </>
+        }
+        mode={signatureMode}
+        onModeChange={onModeChange}
+        primitives={signatureModeTabsPrimitives}
+        typedPanel={
+          <>
+            <label className="grid gap-1.5">
+              <span className="text-[0.8125rem] font-semibold text-(--secondary)">
+                {fieldType === "initials" ? "Type initials" : "Type signature"}
+              </span>
+              <input
+                autoFocus
+                className="field-input"
+                id={`signature-modal-${fieldType}`}
+                maxLength={fieldType === "initials" ? 4 : 80}
+                name={`signature-modal-${fieldType}`}
+                onChange={(event) =>
+                  handleTypedSignatureValueChange(event.target.value)
+                }
+                placeholder={typedPlaceholder}
+                value={typedSignatureValue}
+              />
+            </label>
 
-          <div className="well px-6 py-8 text-center">
-            <p
-              className={`text-[40px] leading-none sm:text-[52px] ${
-                normalizedTypedSignatureValue
-                  ? "text-(--fg)"
-                  : "text-(--placeholder)"
-              }`}
-              style={{ fontFamily: typedSignatureFont }}
-            >
-              {normalizedTypedSignatureValue || typedPlaceholder}
-            </p>
-            <p className="mt-4 text-xs font-medium text-(--tertiary)">
-              Rendered in signature style
-            </p>
-          </div>
-        </div>
-      ) : (
-        <div className="well p-3">
-          <SignatureDrawCanvas
-            emptyMessage={drawPreviewMessage}
-            // The canvas unmounts while the Type tab is shown, so it is seeded
-            // from the drawing that Apply would use, never a stale one.
-            initialDataUrl={drawnSignatureDataUrl}
-            key={drawnSignatureVersion}
-            onChange={setDrawnSignatureDataUrl}
-          />
-          <div className="mt-2 flex justify-end">
-            <ShellButton
-              className="min-h-10 px-4 text-sm"
-              onClick={() => {
-                setDrawnSignatureDataUrl(null);
-                onClearDrawnSignature();
-              }}
-              variant="ghost"
-            >
-              Clear
-            </ShellButton>
-          </div>
-        </div>
-      )}
+            <div className="well px-6 py-8 text-center">
+              <p
+                className={`text-[40px] leading-none sm:text-[52px] ${
+                  normalizedTypedSignatureValue
+                    ? "text-(--fg)"
+                    : "text-(--placeholder)"
+                }`}
+                style={{ fontFamily: typedSignatureFont }}
+              >
+                {normalizedTypedSignatureValue || typedPlaceholder}
+              </p>
+              <p className="mt-4 text-xs font-medium text-(--tertiary)">
+                Rendered in signature style
+              </p>
+            </div>
+          </>
+        }
+      />
 
       <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
         <ShellButton onClick={onClose} variant="secondary">

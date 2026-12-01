@@ -53,7 +53,7 @@ import {
 } from "./settings.ts";
 import {
   checkSigningCredentials,
-  MAX_SIGNING_PASSWORD_ATTEMPTS,
+  describeSigningCredentialFailure,
   type PasswordVerifier,
   SIGNATURE_MEANING_DETAILS,
 } from "./part11.ts";
@@ -942,7 +942,7 @@ function formatLocalSigningDate(
   }).format(localDateTime);
 }
 
-function parsePngDataUrl(dataUrl: string): Uint8Array {
+export function parsePngDataUrl(dataUrl: string): Uint8Array {
   const match = dataUrl
     .trim()
     .match(/^data:image\/png;base64,([a-z0-9+/=\s]+)$/i);
@@ -983,7 +983,46 @@ function parsePngDataUrl(dataUrl: string): Uint8Array {
     );
   }
 
+  assertSafePngHeader(imageBody);
+
   return new Uint8Array(imageBody);
+}
+
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const MAX_DRAWN_SIGNATURE_SIDE = 4096;
+const MAX_DRAWN_SIGNATURE_PIXELS = 4_000_000;
+
+// A small PNG can declare an enormous canvas and exhaust memory when it is
+// drawn into the finished PDF, which would stop the envelope from ever
+// completing. The size is read from the header, before anything decodes it.
+function assertSafePngHeader(bytes: Buffer): void {
+  const isPng =
+    bytes.byteLength >= 24 &&
+    PNG_SIGNATURE.every((value, index) => bytes[index] === value) &&
+    bytes.toString("ascii", 12, 16) === "IHDR";
+
+  if (!isPng) {
+    throw new SigningMutationError(
+      "Drawn signatures must be submitted as PNG images.",
+      400,
+    );
+  }
+
+  const width = bytes.readUInt32BE(16);
+  const height = bytes.readUInt32BE(20);
+
+  if (
+    width === 0 ||
+    height === 0 ||
+    width > MAX_DRAWN_SIGNATURE_SIDE ||
+    height > MAX_DRAWN_SIGNATURE_SIDE ||
+    width * height > MAX_DRAWN_SIGNATURE_PIXELS
+  ) {
+    throw new SigningMutationError(
+      "Drawn signature image dimensions are too large.",
+      400,
+    );
+  }
 }
 
 function isFieldSubmissionComplete(
@@ -1594,22 +1633,6 @@ export async function sendSignerEmailCode(
  * Checks an access code or emailed code. Returns every check this browser
  * has now passed, for the caller to store in the link's cookie.
  */
-function describeCredentialFailure(result: {
-  attemptsLeft: number;
-  identityNotConfirmed?: true;
-  locked: boolean;
-}): string {
-  if (result.identityNotConfirmed) {
-    return "Your account cannot sign this document right now: an administrator has to confirm your identity, and your email address must be confirmed. Ask the sender or an administrator.";
-  }
-
-  if (result.locked) {
-    return `This account is locked for signing after ${MAX_SIGNING_PASSWORD_ATTEMPTS} wrong passwords. Ask an administrator to unlock it.`;
-  }
-
-  return `That email address or password is not right. ${result.attemptsLeft} ${result.attemptsLeft === 1 ? "try is" : "tries are"} left before the account is locked for signing.`;
-}
-
 export async function verifySignerCheck(
   token: string,
   input: unknown,
@@ -1664,7 +1687,10 @@ export async function verifySignerCheck(
         database,
       );
 
-      throw new SigningMutationError(describeCredentialFailure(result), 400);
+      throw new SigningMutationError(
+        describeSigningCredentialFailure(result),
+        400,
+      );
     }
   } else if (parsed.method === "access_code") {
     // An access code can be short, so wrong ones are counted per signer and
@@ -2284,7 +2310,10 @@ async function reauthenticatePart11Signer(
       database,
     );
 
-    throw new SigningMutationError(describeCredentialFailure(result), 400);
+    throw new SigningMutationError(
+      describeSigningCredentialFailure(result),
+      400,
+    );
   }
 
   return {
@@ -3113,6 +3142,7 @@ async function submitSigningOnce(
               envelopeTitle: context.envelope.title,
               expiresAt: nextSignerDeadline,
               role: nextSignerDelivery.role,
+              part11: Boolean(context.envelope.part11),
               senderName: normalizeSenderName(context.sender),
               signerEmail: nextSignerDelivery.email,
               signerName: nextSignerDelivery.name,

@@ -67,6 +67,8 @@ import {
 import {
   describePart11SignerProblem,
   findSignerAccounts,
+  PART11_APPROVER_MESSAGE,
+  PART11_SHARED_STEP_MESSAGE,
   parseSignatureMeaning,
   signatureMeaningLabel,
 } from "./part11.ts";
@@ -134,6 +136,7 @@ import {
   getMaxSignersPerEnvelope,
 } from "./signer-limit.ts";
 import {
+  describeSigningOrderCount,
   firstStepSigners,
   hasSharedSigningStep,
   joinNames,
@@ -233,6 +236,7 @@ type EnvelopeRow = {
   completedAt: number | null;
   createdAt: number;
   declinedAt: number | null;
+  delivery?: "email" | "embedded";
   evidenceKey: string | null;
   expiresAt: number | null;
   id: string;
@@ -483,6 +487,8 @@ export type EnvelopeDetailData = {
   createdAtLabel: string;
   /** Set while the envelope is out for signature. */
   deadline: EnvelopeDetailDeadline | null;
+  /** "email", or "embedded" when signers sign inside another app. */
+  delivery?: "email" | "embedded";
   /** Days between automatic reminders while it is out. Null when off. */
   reminderIntervalDays: number | null;
   envelopeId: string;
@@ -1226,6 +1232,7 @@ async function getEnvelopeByIdForUser(
         user_id AS "userId",
         title,
         status,
+        delivery,
         source_pdf_key AS "sourcePdfKey",
         source_pdf_filename AS "sourcePdfFilename",
         source_pdf_size_bytes AS "sourcePdfSizeBytes",
@@ -1538,7 +1545,7 @@ function buildDashboardContextLine(
     return `Voided on ${formatShortDate(envelope.voidedAt ?? envelope.updatedAt)}`;
   }
 
-  return `${pluralize(signers.length, "signer")} · ${pluralize(fields.length, "field")} placed`;
+  return `${describeSigningOrderCount(signers)} · ${pluralize(fields.length, "field")} placed`;
 }
 
 const dashboardStatusLabels: Record<EnvelopeRecord["status"], string> = {
@@ -1681,15 +1688,6 @@ function getMissingSignatureSigner(
 }
 
 /**
- * Approvers are not offered in Part 11 mode. An approval there would be an
- * electronic signature under 21 CFR 11 (11.50 lists approval as a meaning),
- * with the account, password and manifestation that go with one, and the
- * Part 11 validation (docs/part11) covers signers only.
- */
-const PART11_APPROVER_MESSAGE =
-  "Part 11 mode has no approvers. Make each approver a signer with the meaning Approval, so they sign with their account and password.";
-
-/**
  * What stops the signing order from going out, about signers and
  * approvers, in words for the sender: someone has to sign, every signer
  * needs a Signature field, and an approver has no fields at all.
@@ -1820,7 +1818,7 @@ function describeProviderSignature(metadata: unknown): string | null {
   }`;
 }
 
-function buildTimelineDescription(event: AuditEventRecord): string {
+export function buildTimelineDescription(event: AuditEventRecord): string {
   const signerName =
     typeof event.metadata?.signerName === "string"
       ? event.metadata.signerName
@@ -1843,19 +1841,27 @@ function buildTimelineDescription(event: AuditEventRecord): string {
       return "Envelope created";
     case "sent": {
       // A first step of several signers names them all.
-      const stepSigners = Array.isArray(event.metadata?.stepSigners)
-        ? event.metadata.stepSigners.flatMap((entry: unknown) =>
-            typeof entry === "object" &&
-            entry !== null &&
-            "signerName" in entry &&
-            typeof entry.signerName === "string"
-              ? [entry.signerName]
-              : [],
-          )
+      const stepEntries: unknown[] = Array.isArray(event.metadata?.stepSigners)
+        ? event.metadata.stepSigners
         : [];
+      const stepSigners = stepEntries.flatMap((entry) =>
+        typeof entry === "object" &&
+        entry !== null &&
+        "signerName" in entry &&
+        typeof entry.signerName === "string"
+          ? [entry.signerName]
+          : [],
+      );
+      const stepHasApprover = stepEntries.some(
+        (entry) =>
+          typeof entry === "object" &&
+          entry !== null &&
+          "role" in entry &&
+          entry.role === "approver",
+      );
 
       return stepSigners.length > 1
-        ? `Sent to ${joinNames(stepSigners)} to sign at the same time`
+        ? `Sent to ${joinNames(stepSigners)} ${stepHasApprover ? "at the same time" : "to sign at the same time"}`
         : `Sent to ${targetLabel}`;
     }
     case "viewed":
@@ -1888,7 +1894,11 @@ function buildTimelineDescription(event: AuditEventRecord): string {
     case "verified":
       return `${targetLabel} confirmed their identity`;
     case "verification_failed":
-      return `Wrong identity code entered for ${targetLabel}`;
+      // A Part 11 envelope is opened with the signer's account email and
+      // password, not a code; the CSV keeps the method either way.
+      return event.metadata?.method === "account"
+        ? `Wrong account email or password entered for ${targetLabel}`
+        : `Wrong identity code entered for ${targetLabel}`;
     case "email_sent":
       return typeof event.metadata?.recipient === "string"
         ? `Email accepted for delivery to ${event.metadata.recipient}`
@@ -1949,7 +1959,7 @@ function buildDetailSignerStatusLabel(
   return "No notification sent";
 }
 
-function buildDetailSignerMetaLabel(
+export function buildDetailSignerMetaLabel(
   envelope: EnvelopeRecord,
   signer: PersistedSignerRecord,
   assignedFieldCount: number,
@@ -1960,6 +1970,14 @@ function buildDetailSignerMetaLabel(
     return approver
       ? "Last notified approver before void"
       : "Last notified signer before void";
+  }
+
+  // A decline ends everyone's turn, including others in the same step, so
+  // their card says where they stood, as the certificate does (issue #242).
+  if (envelope.status === "declined" && signer.status === "notified") {
+    return approver
+      ? "Awaiting approval when envelope was declined"
+      : "Awaiting signature when envelope was declined";
   }
 
   if (signer.status === "declined" && signer.declineReason) {
@@ -2126,6 +2144,7 @@ async function listEnvelopes(
         user_id AS "userId",
         title,
         status,
+        delivery,
         source_pdf_key AS "sourcePdfKey",
         source_pdf_filename AS "sourcePdfFilename",
         source_pdf_size_bytes AS "sourcePdfSizeBytes",
@@ -2354,9 +2373,10 @@ export async function getEnvelopeDetailDataForUser(
                 : null,
           }
         : null,
+    delivery: envelope.delivery ?? "email",
     envelopeId,
     reminderIntervalDays:
-      envelope.status === "sent"
+      envelope.status === "sent" && envelope.delivery !== "embedded"
         ? (envelope.reminderIntervalDays ?? null)
         : null,
     manualReminder,
@@ -2886,10 +2906,7 @@ export async function sendDraftEnvelope(
   //   been through the provider.
   if (hasSharedSigningStep(signers)) {
     if (part11) {
-      throw new EnvelopeMutationError(
-        "Part 11 mode signs one signer after another. Give each signer their own step in the signing order.",
-        400,
-      );
+      throw new EnvelopeMutationError(PART11_SHARED_STEP_MESSAGE, 400);
     }
 
     if (signatureLevel !== "simple") {
@@ -2932,6 +2949,13 @@ export async function sendDraftEnvelope(
     if (signatureLevel !== "simple") {
       throw new EnvelopeMutationError(
         "Advanced and qualified signatures send the signer to the signing provider, so they cannot be embedded in another app.",
+        400,
+      );
+    }
+
+    if (input.reminderIntervalDays != null) {
+      throw new EnvelopeMutationError(
+        "Embedded envelopes do not send automatic reminders, so leave out reminderIntervalDays or set it to null.",
         400,
       );
     }
@@ -3026,6 +3050,8 @@ export async function sendDraftEnvelope(
 
   const sentAt = Math.floor(Date.now() / 1000);
   const expiresAt = deadlineFromDays(sentAt, input.expiresInDays);
+  const reminderIntervalDays =
+    delivery === "embedded" ? null : (input.reminderIntervalDays ?? null);
   const issuedLinks = new Map<string, IssuedSigningLink>();
 
   for (const signer of firstSigners) {
@@ -3054,14 +3080,7 @@ export async function sendDraftEnvelope(
             AND user_id = $4
             AND status = 'draft'
         `,
-        [
-          sentAt,
-          sentAt,
-          envelopeId,
-          userId,
-          expiresAt,
-          input.reminderIntervalDays ?? null,
-        ],
+        [sentAt, sentAt, envelopeId, userId, expiresAt, reminderIntervalDays],
       );
 
       if (updatedEnvelope.rowCount !== 1) {
@@ -3223,7 +3242,7 @@ export async function sendDraftEnvelope(
             ...(delivery === "embedded" ? { delivery } : {}),
             // The send route refuses a send without this confirmation.
             expiresAt,
-            reminderIntervalDays: input.reminderIntervalDays ?? null,
+            reminderIntervalDays,
             permittedUseConfirmed: true,
             permittedUseVersion: PERMITTED_USE_VERSION,
             ...(part11 ? { part11: true } : {}),
@@ -3240,6 +3259,7 @@ export async function sendDraftEnvelope(
             ...(firstSigners.length > 1
               ? {
                   stepSigners: firstSigners.map((signer) => ({
+                    role: signer.role,
                     signerEmail: signer.email,
                     signerId: signer.id,
                     signerName: signer.name,
@@ -3297,6 +3317,7 @@ export async function sendDraftEnvelope(
             envelopeTitle: envelope.title,
             expiresAt,
             role: firstSigner.role,
+            part11,
             senderName: input.senderName,
             signerEmail: firstSigner.email,
             signerName: firstSigner.name,
@@ -3402,6 +3423,7 @@ export async function sendDraftEnvelope(
               envelopeTitle: envelope.title,
               expiresAt,
               role: signer.role,
+              part11,
               senderName: input.senderName,
               signerEmail: signer.email,
               signerName: signer.name,
@@ -3847,6 +3869,7 @@ export async function correctSentEnvelopeSigner(
             envelopeTitle: envelope.title,
             expiresAt: envelope.expiresAt,
             role: signer.role === "approver" ? "approver" : "signer",
+            part11: envelope.part11,
             senderName: context.senderName,
             signerEmail: nextEmail,
             signerName: nextName,
@@ -3944,7 +3967,7 @@ export async function changeEnvelopeReminders(
     `
       UPDATE envelopes
       SET reminder_interval_days = $1, updated_at = $2
-      WHERE id = $3 AND user_id = $4 AND status = 'sent'
+      WHERE id = $3 AND user_id = $4 AND status = 'sent' AND delivery = 'email'
     `,
     [reminderIntervalDays, nowUnixTimestamp, envelopeId, userId],
   );
@@ -3952,12 +3975,21 @@ export async function changeEnvelopeReminders(
   if (updated.rowCount !== 1) {
     const envelope = await getEnvelopeByIdForUser(userId, envelopeId, database);
 
-    throw envelope
-      ? new EnvelopeMutationError(
-          "Reminders can only be changed while an envelope is out for signature.",
-          409,
-        )
-      : new EnvelopeMutationError("Envelope not found.", 404);
+    if (!envelope) {
+      throw new EnvelopeMutationError("Envelope not found.", 404);
+    }
+
+    if (envelope.status === "sent" && envelope.delivery === "embedded") {
+      throw new EnvelopeMutationError(
+        "This envelope is signed in another app, so SignuDoc does not send automatic reminders for it.",
+        409,
+      );
+    }
+
+    throw new EnvelopeMutationError(
+      "Reminders can only be changed while an envelope is out for signature.",
+      409,
+    );
   }
 
   return changeRemindersResponseSchema.parse({

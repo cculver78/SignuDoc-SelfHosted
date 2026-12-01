@@ -1,3 +1,4 @@
+import { describeFilesToKeep, keepPronoun } from "./files-to-keep.ts";
 import {
   type DbExecutor,
   getDb,
@@ -956,7 +957,7 @@ async function warnBeforeRetentionDeletion(
         "",
         `Your organization keeps finished documents for a set time. "${envelope.title}" and its audit trail will be deleted on or after ${formatDay(deleteOn)}.`,
         "",
-        "Download the signed PDF and the certificate now if you need to keep them.",
+        `Download ${describeFilesToKeep(envelope.status)} now if you need to keep ${keepPronoun(envelope.status)}.`,
         ...(link ? ["", link] : []),
       ].join("\n"),
       to: envelope.ownerEmail,

@@ -11,6 +11,7 @@ import { namesMatch } from "./name-match.ts";
 import { createEmailService, type EmailService } from "./services/email.ts";
 import { recordSystemAuditEvent } from "./services/system-audit.ts";
 import { getBranding, getSettings } from "./settings.ts";
+import { hasSharedSigningStep } from "./signing-steps.ts";
 import { type SignatureMeaning } from "./types/domain.ts";
 
 // Part 11 mode: the controls 21 CFR Part 11 asks of a system that keeps
@@ -33,6 +34,38 @@ import { type SignatureMeaning } from "./types/domain.ts";
 // This is the software's part only.
 
 export const MAX_SIGNING_PASSWORD_ATTEMPTS = 5;
+
+/**
+ * Approvers are not offered in Part 11 mode. An approval there would be an
+ * electronic signature under 21 CFR 11 (11.50 lists approval as a meaning),
+ * with the account, password and manifestation that go with one, and the
+ * Part 11 validation (docs/part11) covers signers only.
+ */
+export const PART11_APPROVER_MESSAGE =
+  "Part 11 mode has no approvers. Make each approver a signer with the meaning Approval, so they sign with their account and password.";
+
+export const PART11_SHARED_STEP_MESSAGE =
+  "Part 11 mode signs one signer after another. Give each signer their own step in the signing order.";
+
+/**
+ * Why a template's roles can't go out in Part 11 mode, or null. A template
+ * saved before Part 11 mode was turned on can have approvers or signers who
+ * sign at the same time, and sending would refuse every envelope made from it.
+ */
+export function describePart11TemplateProblem(
+  roles: readonly { kind?: string; step?: number }[],
+): string | null {
+  if (roles.some((role) => role.kind === "approver")) {
+    return PART11_APPROVER_MESSAGE;
+  }
+
+  const signers = roles.map((role, index) => ({
+    signOrder: index + 1,
+    signingStep: role.step ?? null,
+  }));
+
+  return hasSharedSigningStep(signers) ? PART11_SHARED_STEP_MESSAGE : null;
+}
 
 export {
   parseSignatureMeaning,
@@ -334,18 +367,46 @@ async function defaultPasswordVerifier(input: {
   return context.password.verify(input);
 }
 
-export type SigningPasswordResult =
-  | { ok: true }
-  | {
-      attemptsLeft: number;
-      /**
-       * An administrator took back the identity confirmation, or the email
-       * address is no longer confirmed, since the envelope was sent.
-       */
-      identityNotConfirmed?: true;
-      locked: boolean;
-      ok: false;
-    };
+export type SigningPasswordFailure = {
+  attemptsLeft: number;
+  /**
+   * An administrator took back the identity confirmation, or the email
+   * address is no longer confirmed, since the envelope was sent.
+   */
+  identityNotConfirmed?: true;
+  locked: boolean;
+  ok: false;
+  /**
+   * The account's identity is confirmed, but under a different name than the
+   * one this envelope was sent to (for example, after a name change and
+   * re-confirmation).
+   */
+  signerNameMismatch?: true;
+};
+
+export type SigningPasswordResult = { ok: true } | SigningPasswordFailure;
+
+/**
+ * Plain-English explanation shown on the signing page when a Part 11 account
+ * check or signature re-authentication is refused.
+ */
+export function describeSigningCredentialFailure(
+  result: Omit<SigningPasswordFailure, "ok">,
+): string {
+  if (result.identityNotConfirmed) {
+    return "Your account cannot sign this document right now: an administrator has to confirm your identity, and your email address must be confirmed. Ask the sender or an administrator.";
+  }
+
+  if (result.signerNameMismatch) {
+    return "This signing link was sent under a different name than your account's confirmed name. Part 11 signatures are made in the confirmed name, so this invitation cannot be signed. Ask the sender to void this envelope with a reason and send a new one in your confirmed name.";
+  }
+
+  if (result.locked) {
+    return `This account is locked for signing after ${MAX_SIGNING_PASSWORD_ATTEMPTS} wrong passwords. Ask an administrator to unlock it.`;
+  }
+
+  return `That email address or password is not right. ${result.attemptsLeft} ${result.attemptsLeft === 1 ? "try is" : "tries are"} left before the account is locked for signing.`;
+}
 
 /**
  * The two parts of a Part 11 signature: the account's email address (its
@@ -418,12 +479,7 @@ export async function checkSigningCredentials(
 
     // Checked again at every signature: what was true at send may not be
     // now. Not a wrong password, so it does not count towards the lock.
-    if (
-      !account.emailVerified ||
-      account.identityVerifiedAt === null ||
-      (input.signerName !== undefined &&
-        !namesMatch(input.signerName, account.name))
-    ) {
+    if (!account.emailVerified || account.identityVerifiedAt === null) {
       return {
         attemptsLeft: Math.max(
           0,
@@ -432,6 +488,21 @@ export async function checkSigningCredentials(
         identityNotConfirmed: true as const,
         locked: false,
         ok: false as const,
+      };
+    }
+
+    if (
+      input.signerName !== undefined &&
+      !namesMatch(input.signerName, account.name)
+    ) {
+      return {
+        attemptsLeft: Math.max(
+          0,
+          MAX_SIGNING_PASSWORD_ATTEMPTS - account.failedAttempts,
+        ),
+        locked: false,
+        ok: false as const,
+        signerNameMismatch: true as const,
       };
     }
 
@@ -510,6 +581,9 @@ export async function checkSigningCredentials(
       : {}),
     locked: outcome.locked,
     ok: false,
+    ...("signerNameMismatch" in outcome && outcome.signerNameMismatch
+      ? { signerNameMismatch: true as const }
+      : {}),
   };
 }
 
