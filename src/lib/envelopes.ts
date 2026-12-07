@@ -54,11 +54,16 @@ import {
 import {
   correctSentSignerResponseSchema,
   correctSentSignerSchema,
+  describeSharedEmailSameStep,
   duplicateCopyRecipientEmailMessage,
   duplicateSignerEmailMessage,
   replaceSignersResponseSchema,
   replaceSignersSchema,
+  sharedEmailAddresses,
+  sharedEmailSameStepMessage,
+  signerIdentityKey,
   signerRecordSchema,
+  signersSharingEmail,
   type CopyRecipientRecord,
   type CorrectSentSignerResponse,
   type ReplaceSignersResponse,
@@ -68,6 +73,7 @@ import {
   describePart11SignerProblem,
   findSignerAccounts,
   PART11_APPROVER_MESSAGE,
+  PART11_SHARED_EMAIL_MESSAGE,
   PART11_SHARED_STEP_MESSAGE,
   parseSignatureMeaning,
   signatureMeaningLabel,
@@ -124,7 +130,6 @@ import {
   THUMBNAIL_CONTENT_TYPE,
 } from "./services/thumbnails.ts";
 import {
-  formatReminderAvailableAt,
   getManualNudgeAvailableAt,
   isManualNudgeAvailable,
 } from "./services/reminders.ts";
@@ -143,10 +148,12 @@ import {
   normalizeSigningSteps,
   signingStepOf,
   SigningStepError,
+  type SteppedSigner,
 } from "./signing-steps.ts";
 import { escapeHtml } from "./utils/html.ts";
 import { hasEmbedOrigins, isEmbeddedEnvelope } from "./embedding.ts";
 import { releaseSentWebhook } from "./webhooks/outbox.ts";
+import { type DateFormat } from "./signing-date.ts";
 
 type CreateDraftEnvelopeOptions = {
   database?: DbPool;
@@ -283,6 +290,7 @@ type SignerRow = {
 type FieldRow = {
   checked: boolean | null;
   createdAt: number;
+  dateFormat: DateFormat | null;
   envelopeId: string;
   groupId: string | null;
   height: number;
@@ -448,6 +456,10 @@ export type PrepareEnvelopeData = {
   title: string;
 };
 
+// The envelope page. Every time in these is the moment itself, in Unix
+// seconds: the page writes it out in the reader's own time zone
+// (src/lib/local-time.ts).
+
 export type EnvelopeDetailSignerView = {
   email: string;
   id: string;
@@ -457,34 +469,37 @@ export type EnvelopeDetailSignerView = {
   /** An approver's "signed" is an approval and "declined" a rejection. */
   role: RecipientRole;
   status: "declined" | "pending" | "signed" | "waiting";
-  statusDateLabel?: string;
+  /** What last happened with this signer, such as "Signed", and when. */
+  statusDetail?: { label: string; timestamp?: number };
   /** The step of the signing order; signers who share one sign together. */
   step: number;
 };
 
 export type EnvelopeDetailTimelineItem = {
+  /** The new deadline, when the event is a change of deadline. */
+  deadlineAt?: number;
   description: string;
   id: string;
-  timestamp: string;
+  timestamp: number;
   tone: "accent" | "danger" | "neutral" | "success";
 };
 
 export type EnvelopeDetailManualReminderState = {
   canSend: boolean;
-  nextAvailableAtLabel: string | null;
+  nextAvailableAt: number | null;
 };
 
 export type EnvelopeDetailDeadline = {
   /** True once the deadline has passed and nobody can sign any more. */
   expired: boolean;
   /** Null for an envelope sent before deadlines existed. */
-  expiresAtLabel: string | null;
+  expiresAt: number | null;
 };
 
 export type EnvelopeDetailData = {
   /** People who get a copy of the finished document without signing. */
   copyRecipients: readonly CopyRecipientRecord[];
-  createdAtLabel: string;
+  createdAt: number;
   /** Set while the envelope is out for signature. */
   deadline: EnvelopeDetailDeadline | null;
   /** "email", or "embedded" when signers sign inside another app. */
@@ -628,21 +643,6 @@ const shortDateFormatter = new Intl.DateTimeFormat("en-US", {
   month: "short",
   timeZone: "UTC",
   year: "numeric",
-});
-
-const longDateFormatter = new Intl.DateTimeFormat("en-US", {
-  day: "numeric",
-  month: "long",
-  timeZone: "UTC",
-  year: "numeric",
-});
-
-const timelineDateFormatter = new Intl.DateTimeFormat("en-US", {
-  day: "numeric",
-  hour: "numeric",
-  minute: "2-digit",
-  month: "short",
-  timeZone: "UTC",
 });
 
 export async function createDraftEnvelope(
@@ -1083,9 +1083,10 @@ export async function copyEnvelopeToDraft(
               created_at,
               updated_at,
               options,
-              group_id
+              group_id,
+              date_format
             ) VALUES (
-              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULL, NULL, NULL, NULL, NULL, $12, $13, $14::jsonb, $15
+              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULL, NULL, NULL, NULL, NULL, $12, $13, $14::jsonb, $15, $16
             )
           `,
           [
@@ -1106,6 +1107,7 @@ export async function copyEnvelopeToDraft(
               ? JSON.stringify(field.options)
               : null,
             field.groupId ?? null,
+            field.type === "date" ? (field.dateFormat ?? null) : null,
           ],
         );
       }
@@ -1160,6 +1162,7 @@ function mapFieldRow(row: FieldRow): PersistedFieldRecord {
     checked: row.checked,
     createdAt: row.createdAt,
     envelopeId: row.envelopeId,
+    dateFormat: row.dateFormat ?? undefined,
     groupId: row.groupId ?? undefined,
     height: row.height,
     id: row.id,
@@ -1200,14 +1203,6 @@ function pluralize(count: number, singular: string, plural = `${singular}s`) {
 
 function formatShortDate(timestamp: number): string {
   return shortDateFormatter.format(new Date(timestamp * 1000));
-}
-
-function formatLongDate(timestamp: number): string {
-  return longDateFormatter.format(new Date(timestamp * 1000));
-}
-
-function formatTimelineTimestamp(timestamp: number): string {
-  return timelineDateFormatter.format(new Date(timestamp * 1000));
 }
 
 function formatFileSize(sizeBytes: number): string {
@@ -1477,6 +1472,7 @@ async function listFieldsForEnvelopeIds(
         checked,
         options,
         group_id AS "groupId",
+        date_format AS "dateFormat",
         submitted_at AS "submittedAt",
         created_at AS "createdAt",
         updated_at AS "updatedAt"
@@ -1692,6 +1688,24 @@ function getMissingSignatureSigner(
  * approvers, in words for the sender: someone has to sign, every signer
  * needs a Signature field, and an approver has no fields at all.
  */
+/** Signers (not copy recipients) with their step of the signing order. */
+function signersWithSteps(
+  signers: readonly (SteppedSigner & {
+    email: string;
+    name: string;
+    role?: string | null;
+  })[],
+): { email: string; name: string; step: number }[] {
+  return [...signers]
+    .filter((signer) => signer.role !== "cc")
+    .sort((left, right) => (left.signOrder ?? 0) - (right.signOrder ?? 0))
+    .map((signer) => ({
+      email: signer.email,
+      name: signer.name,
+      step: signingStepOf(signer),
+    }));
+}
+
 function describeSigningOrderProblem(
   signers: readonly PersistedSignerRecord[],
   fieldsBySigner: ReadonlyMap<string, readonly FieldRecord[]>,
@@ -1924,39 +1938,47 @@ export function buildTimelineDescription(event: AuditEventRecord): string {
   }
 }
 
-function buildDetailSignerStatusLabel(
+function buildDetailSignerStatusDetail(
   envelope: EnvelopeRecord,
   signer: PersistedSignerRecord,
   previousSignerName?: string,
-): string | undefined {
+): EnvelopeDetailSignerView["statusDetail"] {
   const approver = signer.role === "approver";
 
   if (signer.status === "signed" && signer.signedAt) {
-    return `${approver ? "Approved" : "Signed"} ${formatShortDate(signer.signedAt)}`;
+    return {
+      label: approver ? "Approved" : "Signed",
+      timestamp: signer.signedAt,
+    };
   }
 
   if (signer.status === "declined" && signer.declinedAt) {
-    return `${approver ? "Rejected" : "Declined"} ${formatShortDate(signer.declinedAt)}`;
+    return {
+      label: approver ? "Rejected" : "Declined",
+      timestamp: signer.declinedAt,
+    };
   }
 
   if (signer.status === "notified") {
     const sentAt = signer.lastNotifiedAt ?? signer.turnStartedAt;
     if (envelope.status === "voided") {
       return sentAt
-        ? `Notified ${formatShortDate(sentAt)}`
-        : "Notified before void";
+        ? { label: "Notified", timestamp: sentAt }
+        : { label: "Notified before void" };
     }
 
-    return sentAt ? `Sent ${formatShortDate(sentAt)}` : undefined;
+    return sentAt ? { label: "Sent", timestamp: sentAt } : undefined;
   }
 
   if (envelope.status === "draft") {
-    return previousSignerName
-      ? `Ready to notify after ${previousSignerName}`
-      : "Ready to notify after send";
+    return {
+      label: previousSignerName
+        ? `Ready to notify after ${previousSignerName}`
+        : "Ready to notify after send",
+    };
   }
 
-  return "No notification sent";
+  return { label: "No notification sent" };
 }
 
 export function buildDetailSignerMetaLabel(
@@ -2274,9 +2296,15 @@ export async function getEnvelopeDetailDataForUser(
     ),
   );
   const timeline = auditEvents.map((event) => ({
+    // The page writes the new deadline in the reader's time zone, in place
+    // of the UTC one in the description.
+    ...(event.event === "deadline_changed" &&
+    typeof event.metadata?.expiresAt === "number"
+      ? { deadlineAt: event.metadata.expiresAt }
+      : {}),
     description: buildTimelineDescription(event),
     id: event.id,
-    timestamp: formatTimelineTimestamp(event.createdAt),
+    timestamp: event.createdAt,
     tone: TIMELINE_TONE_MAP[event.event],
   }));
 
@@ -2313,7 +2341,7 @@ export async function getEnvelopeDetailDataForUser(
       order: signer.signOrder,
       role: signer.role ?? "signer",
       status: signerStatus,
-      statusDateLabel: buildDetailSignerStatusLabel(
+      statusDetail: buildDetailSignerStatusDetail(
         envelope,
         signer,
         previousSignerName,
@@ -2334,7 +2362,7 @@ export async function getEnvelopeDetailDataForUser(
 
   if (envelope.status === "sent" && waitingSigners.length > 0 && expired) {
     // A reminder would carry a link that no longer works.
-    manualReminder = { canSend: false, nextAvailableAtLabel: null };
+    manualReminder = { canSend: false, nextAvailableAt: null };
   } else if (envelope.status === "sent" && waitingSigners.length > 0) {
     const canSend = waitingSigners.some((signer) =>
       isManualNudgeAvailable(signer.lastNudgedAt, nowUnixTimestamp),
@@ -2353,25 +2381,16 @@ export async function getEnvelopeDetailDataForUser(
 
     manualReminder = {
       canSend,
-      nextAvailableAtLabel:
-        !canSend && typeof nextAvailableAt === "number"
-          ? formatReminderAvailableAt(nextAvailableAt)
-          : null,
+      nextAvailableAt: canSend ? null : nextAvailableAt,
     };
   }
 
   return {
     copyRecipients,
-    createdAtLabel: formatLongDate(envelope.createdAt),
+    createdAt: envelope.createdAt,
     deadline:
       envelope.status === "sent"
-        ? {
-            expired,
-            expiresAtLabel:
-              typeof envelope.expiresAt === "number"
-                ? formatDeadline(envelope.expiresAt)
-                : null,
-          }
+        ? { expired, expiresAt: envelope.expiresAt ?? null }
         : null,
     delivery: envelope.delivery ?? "email",
     envelopeId,
@@ -2660,8 +2679,15 @@ export async function getReviewEnvelopeDataForUser(
   const hasApprovers = signers.some((signer) => signer.role === "approver");
   const approverProblem =
     hasApprovers && part11Mode ? PART11_APPROVER_MESSAGE : null;
+  const sharedEmailProblem =
+    part11Mode && sharedEmailAddresses(signers).size > 0
+      ? PART11_SHARED_EMAIL_MESSAGE
+      : describeSharedEmailSameStep(signersWithSteps(signers));
   const disabledReason =
-    signingOrderProblem ?? choiceProblem ?? approverProblem;
+    signingOrderProblem ??
+    choiceProblem ??
+    approverProblem ??
+    sharedEmailProblem;
 
   return {
     canSend: !isEmpty && !disabledReason,
@@ -2888,6 +2914,23 @@ export async function sendDraftEnvelope(
     throw new EnvelopeMutationError(PART11_APPROVER_MESSAGE, 400);
   }
 
+  // Outside Part 11 mode two signers may share an email address. A Part 11
+  // signer signs with their own account, found by that address.
+  if (part11 && sharedEmailAddresses(signers).size > 0) {
+    throw new EnvelopeMutationError(PART11_SHARED_EMAIL_MESSAGE, 400);
+  }
+
+  // Signers who share an address sign one after the other, so each gets
+  // their own invitation in turn. Saving the signers checks this too; a
+  // draft copied or saved before the rule is caught here.
+  const sharedStepProblem = describeSharedEmailSameStep(
+    signersWithSteps(signers),
+  );
+
+  if (sharedStepProblem) {
+    throw new EnvelopeMutationError(sharedStepProblem, 400);
+  }
+
   if (hasApprovers && signatureLevel !== "simple") {
     throw new EnvelopeMutationError(
       "Approvers work with SignuDoc signatures only. Send with simple signatures, or make the approvers signers.",
@@ -3029,6 +3072,9 @@ export async function sendDraftEnvelope(
     }),
   );
   const firstSigner = firstSigners[0];
+  // Signers who share an email address with another signer, such as a
+  // couple with one inbox: their invitations say who each one is for.
+  const sharingEmail = signersSharingEmail(signers);
 
   if (!firstSigner) {
     throw new EnvelopeMutationError(
@@ -3319,6 +3365,7 @@ export async function sendDraftEnvelope(
             role: firstSigner.role,
             part11,
             senderName: input.senderName,
+            sharedAddress: sharingEmail.has(firstSigner.id),
             signerEmail: firstSigner.email,
             signerName: firstSigner.name,
             signingUrl: issuedLinks.get(firstSigner.id)!.url,
@@ -3425,6 +3472,7 @@ export async function sendDraftEnvelope(
               role: signer.role,
               part11,
               senderName: input.senderName,
+              sharedAddress: sharingEmail.has(signer.id),
               signerEmail: signer.email,
               signerName: signer.name,
               signingUrl: issuedLinks.get(signer.id)!.url,
@@ -3696,6 +3744,7 @@ export async function correctSentEnvelopeSigner(
       name: string;
       role: string;
       signOrder: number;
+      signingStep: number | null;
       signingTokenExpiresAt: number | null;
       signingTokenHash: string | null;
       status: SignerRecord["status"];
@@ -3714,6 +3763,7 @@ export async function correctSentEnvelopeSigner(
           name,
           role,
           sign_order AS "signOrder",
+          signing_step AS "signingStep",
           signing_token_expires_at AS "signingTokenExpiresAt",
           signing_token_hash AS "signingTokenHash",
           status,
@@ -3759,10 +3809,24 @@ export async function correctSentEnvelopeSigner(
       });
     }
 
-    const duplicate = await queryOne<{ id: string; role: string }>(
+    // Others at the new address. Another signer may share it, such as a
+    // couple with one inbox, under a different name; a copy recipient may
+    // not. (Part 11 envelopes were refused above.)
+    const sameAddress = await queryMany<{
+      id: string;
+      name: string;
+      role: string;
+      signOrder: number;
+      signingStep: number | null;
+    }>(
       tx,
       `
-        SELECT id, role
+        SELECT
+          id,
+          name,
+          role,
+          sign_order AS "signOrder",
+          signing_step AS "signingStep"
         FROM signers
         WHERE envelope_id = $1
           AND lower(email) = $2
@@ -3771,14 +3835,37 @@ export async function correctSentEnvelopeSigner(
       [envelopeId, nextEmail.toLowerCase(), signerId],
     );
 
-    if (duplicate) {
+    if (sameAddress.some((other) => other.role === "cc")) {
+      throw new EnvelopeMutationError(duplicateCopyRecipientEmailMessage, 400);
+    }
+
+    const nextPerson = signerIdentityKey({ email: nextEmail, name: nextName });
+
+    if (
+      sameAddress.some(
+        (other) =>
+          signerIdentityKey({ email: nextEmail, name: other.name }) ===
+          nextPerson,
+      )
+    ) {
+      throw new EnvelopeMutationError(duplicateSignerEmailMessage, 400);
+    }
+
+    // Signers who share an address sign one after the other, so the new
+    // address cannot be one another signer of the same step has.
+    const sameStep = sameAddress.find(
+      (other) =>
+        other.role !== "cc" && signingStepOf(other) === signingStepOf(signer),
+    );
+
+    if (sameStep) {
       throw new EnvelopeMutationError(
-        duplicate.role === "cc"
-          ? duplicateCopyRecipientEmailMessage
-          : duplicateSignerEmailMessage,
+        sharedEmailSameStepMessage(sameStep.name, nextName),
         400,
       );
     }
+
+    const sharedAddress = sameAddress.length > 0;
 
     let issuedLink: IssuedSigningLink | null = null;
     let tokenHash: string | null = null;
@@ -3871,6 +3958,7 @@ export async function correctSentEnvelopeSigner(
             role: signer.role === "approver" ? "approver" : "signer",
             part11: envelope.part11,
             senderName: context.senderName,
+            sharedAddress,
             signerEmail: nextEmail,
             signerName: nextName,
             signingUrl: issuedLink.url,
@@ -4492,9 +4580,10 @@ export async function replaceDraftEnvelopeFields(
             created_at,
             updated_at,
             options,
-            group_id
+            group_id,
+            date_format
           ) VALUES (
-            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULL, NULL, NULL, NULL, NULL, $12, $13, $14::jsonb, $15
+            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULL, NULL, NULL, NULL, NULL, $12, $13, $14::jsonb, $15, $16
           )
         `,
         [
@@ -4515,6 +4604,7 @@ export async function replaceDraftEnvelopeFields(
             ? JSON.stringify(field.options ?? [])
             : null,
           field.groupId ?? null,
+          field.type === "date" ? (field.dateFormat ?? null) : null,
         ],
       );
     }
@@ -4636,6 +4726,19 @@ export async function replaceDraftEnvelopeSigners(
     }
 
     throw error;
+  }
+
+  // Signers who share an address sign one after the other.
+  const sharedStepProblem = describeSharedEmailSameStep(
+    parsedInput.signers.map((signer, index) => ({
+      email: signer.email,
+      name: signer.name,
+      step: signingSteps[index]!,
+    })),
+  );
+
+  if (sharedStepProblem) {
+    throw new EnvelopeMutationError(sharedStepProblem, 400);
   }
 
   const existingSignerIds = new Set(existingSigners.map((signer) => signer.id));

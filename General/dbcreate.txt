@@ -28,3 +28,44 @@ only database engine supported by the current migration runner. SQL Server
 and SQLite are not supported, so no migrations for those engines apply.
 
 Upstream v0.9.0 adds the PostgreSQL migrations listed in db/migrations/ after v0.4.0. Apply them in filename order with npm run db:migrate; review each migration before upgrading an existing database. SQL Server and SQLite are not supported by the migration runner.
+
+Upstream v0.9.6 — date field format
+-----------------------------------
+
+PostgreSQL migration (also stored in
+db/migrations/20261201120000_date_field_format.sql):
+
+ALTER TABLE public.fields
+  ADD COLUMN IF NOT EXISTS date_format text;
+
+ALTER TABLE public.fields
+  DROP CONSTRAINT IF EXISTS fields_date_format_only_on_dates;
+
+ALTER TABLE public.fields
+  ADD CONSTRAINT fields_date_format_only_on_dates CHECK (
+    date_format IS NULL
+    OR (type = 'date' AND date_format IN ('date', 'date_time', 'time'))
+  );
+
+The nullable column selects whether a date field stamps a date, date and
+time, or time only. Null preserves the existing date-only behavior.
+
+Upstream v0.9.7 — shared signer email addresses
+------------------------------------------------
+
+PostgreSQL migration (also stored in
+db/migrations/20261203120000_shared_signer_email.sql):
+
+DROP INDEX IF EXISTS idx_signers_envelope_email;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_signers_envelope_email_name
+  ON public.signers (envelope_id, lower(email), lower(name));
+
+This replaces uniqueness on envelope and email with uniqueness on envelope,
+case-insensitive email, and case-insensitive name. It allows differently
+named signers to share an address while preventing the same person from being
+added twice. Existing rows already satisfy the new index.
+
+PostgreSQL is the only database engine supported by the migration runner.
+SQL Server and SQLite are not supported, so migrations for those engines do
+not apply.

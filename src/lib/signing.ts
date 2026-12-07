@@ -79,7 +79,11 @@ import {
   storeEnvelopeCertificatePdf,
   storeRecipientEnvelopeCertificatePdf,
 } from "./services/pdf-finalize.ts";
-import { buildSigningInvitationEmail } from "./services/signing-invitation-email.ts";
+import {
+  buildSigningInvitationEmail,
+  subjectForSigner,
+} from "./services/signing-invitation-email.ts";
+import { findSignersSharingEmailOrNone } from "./signers-sharing-email.ts";
 import { readEmbedEvidence } from "./embedding.ts";
 import { issueSigningLink } from "./services/signing-links.ts";
 import { signingProviderById } from "./services/signing-providers.ts";
@@ -130,6 +134,7 @@ import {
   routeAfterSignatures,
   signingStepOf,
 } from "./signing-steps.ts";
+import { type DateFormat, formatSigningDate } from "./signing-date.ts";
 
 export type SigningRequestMeta = {
   ipAddress?: string | null;
@@ -198,6 +203,7 @@ type SigningSignerRow = {
 type SigningFieldRow = {
   checked: boolean | null;
   createdAt: number;
+  dateFormat: DateFormat | null;
   envelopeId: string;
   groupId: string | null;
   height: number;
@@ -549,6 +555,7 @@ function mapFieldRow(row: SigningFieldRow) {
     checked: row.checked,
     createdAt: row.createdAt,
     envelopeId: row.envelopeId,
+    dateFormat: row.dateFormat ?? undefined,
     groupId: row.groupId ?? undefined,
     height: row.height,
     id: row.id,
@@ -728,6 +735,7 @@ async function listFieldRows(
         checked,
         options,
         group_id AS "groupId",
+        date_format AS "dateFormat",
         submitted_at AS "submittedAt",
         created_at AS "createdAt",
         updated_at AS "updatedAt"
@@ -924,22 +932,6 @@ async function buildImageDataUrl(
   const imageObject = await storageService.getObject(imageKey);
 
   return `data:${imageObject.contentType ?? "image/png"};base64,${Buffer.from(imageObject.body).toString("base64")}`;
-}
-
-function formatLocalSigningDate(
-  submittedAt: number,
-  timezoneOffsetMinutes: number,
-): string {
-  const localDateTime = new Date(
-    submittedAt * 1000 - timezoneOffsetMinutes * 60 * 1000,
-  );
-
-  return new Intl.DateTimeFormat("en-US", {
-    day: "numeric",
-    month: "long",
-    timeZone: "UTC",
-    year: "numeric",
-  }).format(localDateTime);
 }
 
 export function parsePngDataUrl(dataUrl: string): Uint8Array {
@@ -1567,6 +1559,11 @@ export async function sendSignerEmailCode(
   }
 
   const minutes = Math.round(EMAIL_CODE_TTL_SECONDS / 60);
+  // Two signers who share an address both get codes there: the subject says
+  // whose code it is.
+  const sharedAddress = (
+    await findSignersSharingEmailOrNone(context.envelope.id, database)
+  ).has(context.signer.id!);
   const textBody = [
     `Hi ${context.signer.name},`,
     "",
@@ -1588,7 +1585,11 @@ export async function sendSignerEmailCode(
   try {
     delivery = await emailService.send({
       htmlBody: body.htmlBody,
-      subject: `Your code for "${context.envelope.title}"`,
+      subject: subjectForSigner(
+        `Your code for "${context.envelope.title}"`,
+        context.signer.name,
+        sharedAddress,
+      ),
       template: "signing_code",
       textBody: body.textBody,
       to: context.signer.email,
@@ -2136,6 +2137,7 @@ export async function getSigningPayloadForToken(
   const currentSignerFields = context.fields
     .filter((field) => field.signerId === context.signer.id)
     .map((field) => ({
+      dateFormat: field.dateFormat,
       groupId: field.groupId,
       height: field.height,
       id: field.id,
@@ -2534,10 +2536,6 @@ function buildSignerSubmission(
 
   // Names this submission's drawn signatures apart from any other's.
   const submissionId = randomUUID();
-  const localDateValue = formatLocalSigningDate(
-    submittedAt,
-    parsedInput.clientTimezoneOffsetMinutes,
-  );
   const drawnSignatureUploads: Array<{
     body: Uint8Array;
     imageKey: string;
@@ -2605,7 +2603,11 @@ function buildSignerSubmission(
         imageKey: null,
         inputMethod: "auto",
         submittedAt,
-        value: localDateValue,
+        value: formatSigningDate(
+          submittedAt * 1000,
+          parsedInput.clientTimezoneOffsetMinutes,
+          field.dateFormat,
+        ),
       });
       continue;
     }
@@ -3133,6 +3135,12 @@ async function submitSigningOnce(
       // an embedded envelope nobody is emailed: the app starts the next
       // step's turns, and the signer.signed webhook shows who is next.
       const invitations = embedded ? [] : nextSignerDeliveries;
+      // The signature is saved by now, so a failed lookup only leaves the
+      // invitations without the name of who each is for.
+      const sharingEmail =
+        invitations.length > 0
+          ? await findSignersSharingEmailOrNone(context.envelope.id, database)
+          : new Set<string>();
 
       for (const nextSignerDelivery of invitations) {
         try {
@@ -3144,6 +3152,7 @@ async function submitSigningOnce(
               role: nextSignerDelivery.role,
               part11: Boolean(context.envelope.part11),
               senderName: normalizeSenderName(context.sender),
+              sharedAddress: sharingEmail.has(nextSignerDelivery.id),
               signerEmail: nextSignerDelivery.email,
               signerName: nextSignerDelivery.name,
               signingUrl: nextSignerDelivery.url,

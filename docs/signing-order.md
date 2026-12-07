@@ -20,6 +20,18 @@ Ticking it for every signer puts them all in step 1. Removing or moving a signer
 
 A template keeps each role's step, so roles that signed at the same time still do when the template is used. A template saved before steps existed signs one role after the other.
 
+## Two signers, one email address
+
+Two signers on one envelope may use the same email address when their names
+differ. They must be in separate steps, so the shared inbox gets each person's
+invitation in turn. Each signer has their own link, emailed code and fields;
+their invitation and reminder subjects start with the name of the signer the
+message is for. A shared address cannot also belong to a copy recipient, and
+the same name at the same address is still refused.
+
+When sharing an inbox, give each signer a different access code by phone if
+you use access codes. This is recommended so each person's code stays private.
+
 ## What happens along the way
 
 - **Invitations.** Sending invites everyone in the first step. If the first invitation cannot be sent, nothing is sent and the envelope stays a draft. Once one has gone out, the envelope is out for signature; a later one that fails is logged, and a reminder sends that signer a new link.
@@ -42,7 +54,7 @@ A decline or a void that finds a signer of the step signed in the meantime start
 
 ## Where signing at the same time is not offered
 
-- **Part 11 mode.** Part 11 envelopes are signed one signer after another. The Part 11 validation (requirement SYS-08 and OQ-06) is written for that order, and a different sequence would need your OQ to be run again before use. The signers page does not offer the choice in Part 11 mode, and a send that has signers sharing a step is refused.
+- **Part 11 mode.** Part 11 envelopes are signed one signer after another and require a different email address for each signer. The Part 11 validation (requirement SYS-08 and OQ-06) is written for that order, and a different sequence would need your OQ to be run again before use. The signers page does not offer the choice in Part 11 mode, and a send that has signers sharing a step is refused.
 - **Advanced and qualified signatures** (eID Easy or a CSC provider). Each such signature is added to the PDF on top of the one before it, so two cannot be made at once. The review page and the send refuse it; choose SignuDoc signatures, or give each signer their own step.
 
 ## Approvers

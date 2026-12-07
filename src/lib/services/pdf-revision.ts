@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto";
-
 import {
   PDFArray,
   PDFDict,
@@ -18,6 +16,7 @@ import type { FieldRecord } from "../schemas/field.ts";
 import { normalizedRectToPdfRect } from "../utils/pdf-coords.ts";
 import { shouldStampField, stampFieldValue } from "./pdf-finalize.ts";
 import { embedTextFaces } from "./pdf-fonts.ts";
+import { labelFieldAppearanceStreams } from "./pdf-form-appearances.ts";
 import {
   displayedRectToUserSpaceBox,
   fieldOnDisplayedPage,
@@ -26,6 +25,7 @@ import {
 } from "./pdf-page-geometry.ts";
 import {
   appendIncrementalUpdate,
+  digestOfRanges,
   prepareSignedUpdate,
   readTrailer,
   signaturePlaceholder,
@@ -185,7 +185,7 @@ export type RevisionEditContext = {
 /**
  * Appends one revision: what `edit` draws, and, with `signature`, a
  * signature field whose value is still to be signed. Returns the prepared
- * file and the bytes the signature must cover; `fillSignature` puts the
+ * file and the parts of it the signature must cover; `fillSignature` puts the
  * CMS in. Without `signature` the file comes back complete.
  */
 export async function appendRevision(
@@ -197,7 +197,10 @@ export async function appendRevision(
     edit?: (context: RevisionEditContext) => Promise<void>;
     signature?: RevisionSignature;
   },
-): Promise<{ bytes: Uint8Array; signedContent: Buffer | null }> {
+): Promise<{
+  bytes: Uint8Array;
+  signedRanges: readonly Uint8Array[] | null;
+}> {
   const document = await PDFDocument.load(bytes, { updateMetadata: false });
   const trailer = readTrailer(bytes);
   const root = PDFRef.of(trailer.root.number, trailer.root.generation);
@@ -260,7 +263,7 @@ export async function appendRevision(
   if (!signature || !signatureRef) {
     return {
       bytes: appendIncrementalUpdate(bytes, objects),
-      signedContent: null,
+      signedRanges: null,
     };
   }
 
@@ -290,12 +293,14 @@ export async function appendRevision(
 
   const prepared = prepareSignedUpdate(bytes, objects);
 
-  return { bytes: prepared.bytes, signedContent: prepared.signedContent };
+  return { bytes: prepared.bytes, signedRanges: prepared.signedRanges };
 }
 
 /** SHA-256 of what a signature covers, as a CMS's messageDigest holds it. */
-export function signedContentDigest(signedContent: Buffer): Buffer {
-  return createHash("sha256").update(signedContent).digest();
+export function signedContentDigest(
+  signedRanges: readonly Uint8Array[],
+): Buffer {
+  return digestOfRanges(signedRanges);
 }
 
 /**
@@ -309,6 +314,7 @@ export async function prepareRevisionZero(
   const document = await PDFDocument.load(source, { updateMetadata: false });
 
   try {
+    labelFieldAppearanceStreams(document);
     document.getForm().flatten();
   } catch {
     // Most source PDFs have no form.
@@ -437,6 +443,6 @@ export async function prepareSignerRevision(
 
   return {
     bytes: prepared.bytes,
-    digest: signedContentDigest(prepared.signedContent!),
+    digest: signedContentDigest(prepared.signedRanges!),
   };
 }

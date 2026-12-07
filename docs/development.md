@@ -54,6 +54,12 @@ Open [http://localhost:3000](http://localhost:3000).
 
 The first time you open the app it takes you to `/setup`, where you name the organization, give a support address and create the administrator. [Set the site up](self-hosting.md#set-the-site-up), in the self-hosting guide, explains each choice.
 
+### If the dev server stalls on a slow drive
+
+If `npm run dev` reports `Ready` but repeatedly stalls at `Compiling ...` on a slow or removable drive, try running the checkout from a fast local disk. Keep `.next` as a regular directory in the checkout. Moving only `.next` to another drive with a symlink can cause module resolution or compilation failures. The Next.js [`distDir` setting](https://nextjs.org/docs/app/api-reference/config/next-config-js/distDir) requires a dedicated directory inside the application or workspace.
+
+If restarting the dev server does not help, stop it and remove the generated `.next/dev` directory. Then run `npm run dev` again to rebuild the [development cache](https://nextjs.org/docs/app/api-reference/config/next-config-js/turbopackFileSystemCache#options).
+
 ## Built with
 
 - Next.js App Router
@@ -100,7 +106,7 @@ E2E_STORAGE_DRIVER=blob BLOB_READ_WRITE_TOKEN=... npm run test:e2e
 
 SignuDoc uses Postgres as its only database and talks to it with `pg`. Any Postgres 15 or newer works, including Neon and Supabase.
 
-The schema lives in `db/migrations` as plain SQL files. `npm run db:migrate` applies the ones that have not run yet and records them in the `signudoc_migrations` table, so it is safe to run on every deploy.
+The schema lives in `db/migrations` as plain PostgreSQL files. `npm run db:migrate` applies the ones that have not run yet and records them in the `signudoc_migrations` table, so it is safe to run on every deploy. Date fields store an optional `date_format` (`date`, `date_time` or `time`); null keeps the existing date-only behavior. Signer addresses are unique per envelope and normalized name, so differently named signers can share an email address, but they must be in separate signing steps. The PostgreSQL migration runner is the only supported database path.
 
 ## Email delivery
 
