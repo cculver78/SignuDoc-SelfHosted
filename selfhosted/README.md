@@ -207,9 +207,11 @@ Replace `signudoc.example.com` in the installed bootstrap vhost before
 deployment. It serves only the ACME challenge directory and is not enabled by
 these commands.
 
-`scripts/deploy.sh` requires a clean, committed Git checkout, Node 24.x, the
+`scripts/deploy.sh` requires a clean, committed `main` checkout, Node 24.x, the
 protected environment file, and the accounts/directories from the prerequisite
-script. It archives `HEAD`, installs from `package-lock.json`, and builds as
+script. Before building, it fast-forward pulls `origin/main` as
+`signudoc-deploy`, then prints the version and commit it will deploy. It
+archives that `HEAD`, installs from `package-lock.json`, and builds as
 `signudoc-build`, not root. It keeps releases under `/opt/signudoc/releases`
 with listing and traversal access for the build account; completed releases
 remain restricted to root and the `signudoc` group. Deployment repairs the
@@ -381,8 +383,9 @@ sudo -u signudoc-deploy bash selfhosted/scripts/pull-updates.sh
 ```
 
 The pull requires a clean checkout and a fast-forward update. It updates the
-checkout only; it does not build or activate a release. After pulling, review
-the changes and follow the deployment procedure below.
+checkout only; it does not build or activate a release. Use it to review
+changes before deployment if needed. `deploy.sh` also fast-forward pulls
+`origin/main` before it builds.
 
 To restart SignuDoc and Apache and check the local SignuDoc login endpoint:
 
@@ -395,12 +398,14 @@ retention timer alone and refuses to run while retention is active or a
 deployment is marked incomplete. Restarting does not activate a newly pulled
 checkout; the current deployed release continues to run.
 
-Commit the desired version, update the checkout on the VM through the school's
-approved source-control process, confirm it is clean, and run the same
-`deploy.sh`. Review the migration files in that release and verify the backup
-checkpoint before running deployment. Old release directories are retained for
-manual review; do not point `current` at an older release after a schema change
-without checking compatibility. Database migrations may not be reversible.
+Push the desired version to `origin/main`, then run `deploy.sh` from the clean
+`main` checkout on the VM. The script pulls the pushed changes before it builds;
+its output names the version and commit being deployed. To review changes first,
+run `pull-updates.sh` and inspect the migration files before starting deploy.
+Verify the backup checkpoint before deployment. Old release directories are
+retained for manual review; do not point `current` at an older release after a
+schema change without checking compatibility. Database migrations may not be
+reversible.
 
 Common checks:
 

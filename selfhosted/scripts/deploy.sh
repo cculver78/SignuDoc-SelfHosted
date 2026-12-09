@@ -33,13 +33,15 @@ repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" || fail 'run from a Sig
 if [[ -n "$(git -C "$repo_root" status --porcelain)" ]]; then
   fail 'the checkout must be clean and committed; no uncommitted files will be deployed.'
 fi
+[[ "$(git -C "$repo_root" branch --show-current)" == main ]] ||
+  fail 'deploy from the main branch so the update can fast-forward origin/main.'
 
 [[ -x "$NODE_BIN" && -x "$NPM_BIN" ]] || fail 'the pinned Node.js and npm commands under /usr/local/bin are missing.'
 node_version="$("$NODE_BIN" --version)"
 if [[ "$node_version" != v24.* ]]; then
   fail "Node.js 24.x is required; found $node_version."
 fi
-for command_name in runuser systemctl systemd-run tar; do
+for command_name in runuser sudo systemctl systemd-run tar; do
   command -v "$command_name" >/dev/null || fail "required command not found: $command_name."
 done
 id signudoc >/dev/null 2>&1 || fail 'the signudoc service account is missing; run install-prerequisites.sh first.'
@@ -60,6 +62,17 @@ if [[ ! -L "$CURRENT_LINK" ]]; then
   fi
   unset setup_token
 fi
+
+printf 'Updating main from origin/main before building...\n'
+if ! sudo -u signudoc-deploy git -C "$repo_root" pull --ff-only origin main; then
+  fail 'could not fast-forward the checkout from origin/main; no deployment was built.'
+fi
+if [[ -n "$(git -C "$repo_root" status --porcelain)" ]]; then
+  fail 'the checkout is not clean after pulling origin/main; no deployment was built.'
+fi
+source_version="$(cd "$repo_root" && "$NODE_BIN" -p 'require("./package.json").version')"
+source_commit="$(git -C "$repo_root" rev-parse --short=12 HEAD)"
+printf 'Building SignuDoc %s from commit %s.\n' "$source_version" "$source_commit"
 
 install -d -o signudoc-deploy -g signudoc-deploy -m 0755 "$APP_ROOT"
 install -d -o root -g signudoc -m 0755 "$RELEASES_DIR"

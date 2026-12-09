@@ -8,6 +8,8 @@ release says when it does.
 
 ## [Unreleased]
 
+- Deployment now fast-forward pulls `origin/main` before building and prints
+  the version and commit it is deploying.
 - Integrated upstream SignuDoc v0.9.6 and v0.9.7, including shared signer
   email support and configurable date fields.
 - Added scripts for pulling checkout updates and restarting SignuDoc services.
